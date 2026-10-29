@@ -145,6 +145,22 @@ describe("MCP tool text output (service-backed tools)", () => {
     expect(out).toContain("linker.example | 42 | 5 | 30 | 12 | 1 | 2019-03-05");
   });
 
+  it("get_backlinks_overview requests only `limit` referring domains", async () => {
+    mocks.profileOverview.mockResolvedValue({ overview: { summary: {} } });
+    mocks.profileReferringDomainsPage.mockResolvedValue({ rows: [] });
+
+    await getBacklinksOverviewTool.handler(
+      { projectId: "project_1", target: "example.com", limit: 10 },
+      toolContext,
+    );
+
+    expect(mocks.profileReferringDomainsPage).toHaveBeenCalledWith(
+      expect.objectContaining({ page: 1, pageSize: 10 }),
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
   it("get_rank_tracker renders every tracked-keyword row (detail view)", async () => {
     mocks.getTracker.mockResolvedValue({
       config: {

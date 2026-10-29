@@ -60,6 +60,15 @@ const inputSchema = {
     .boolean()
     .optional()
     .describe("Filter out spammy referring domains. Defaults to true."),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe(
+      "How many top referring domains to return (1-100, default 100). Pass a small value (e.g. 10) when you only need the totals: fewer rows cost fewer credits and keep the response small.",
+    ),
 } as const;
 
 type Args = z.infer<z.ZodObject<typeof inputSchema>>;
@@ -118,7 +127,7 @@ export const getBacklinksOverviewTool = {
             {
               ...lookup,
               page: 1,
-              pageSize: 100,
+              pageSize: args.limit ?? 100,
               sortField: "backlinks",
               sortOrder: "desc",
               filters: {},

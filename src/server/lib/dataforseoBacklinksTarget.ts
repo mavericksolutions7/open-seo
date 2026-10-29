@@ -67,7 +67,12 @@ export function normalizeBacklinksTarget(
   }
 
   const protocol = /^http:\/\//i.test(trimmed) ? "http" : "https";
-  const pageUrl = `${protocol}://${target.urlHostname}${target.path || "/"}`;
+  // The shared parser drops trailing slashes, but DataForSEO matches a page
+  // URL exactly: `/articles/PMC6049207` and `/articles/PMC6049207/` are
+  // different targets, and the slash-less one usually has no data (an empty
+  // summary). Keep the trailing slash the user entered.
+  const trailingSlash = target.path && trimmed.endsWith("/") ? "/" : "";
+  const pageUrl = `${protocol}://${target.urlHostname}${target.path || "/"}${trailingSlash}`;
   return {
     apiTarget: pageUrl,
     displayTarget: pageUrl,

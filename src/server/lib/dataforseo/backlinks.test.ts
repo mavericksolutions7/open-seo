@@ -83,6 +83,21 @@ describe("normalizeBacklinksTarget", () => {
     },
   );
 
+  it.each([
+    [
+      "https://pmc.ncbi.nlm.nih.gov/articles/PMC6049207/",
+      "https://pmc.ncbi.nlm.nih.gov/articles/PMC6049207/",
+    ],
+    [
+      "https://www.irs.gov/publications/p969",
+      "https://www.irs.gov/publications/p969",
+    ],
+  ])("sends exact-url target %s to DataForSEO as %s", (input, apiTarget) => {
+    expect(
+      normalizeBacklinksTarget(input, { scope: "exact_url" }).apiTarget,
+    ).toBe(apiTarget);
+  });
+
   it("rejects exact-url targets with query strings or fragments", () => {
     expectValidationError(() =>
       normalizeBacklinksTarget(

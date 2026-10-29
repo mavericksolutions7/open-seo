@@ -145,21 +145,107 @@ type OpenSeoToolDefinition<Input extends ToolSchema> = {
   ) => CallToolResult | Promise<CallToolResult>;
 };
 
+const widgetTools = new Set<string>(Object.values(WidgetTool));
+
+function isWidgetTool(name: string): name is WidgetTool {
+  return widgetTools.has(name);
+}
+
+type ToolSchemas = { inputSchema: z.ZodType; outputSchema?: z.ZodType };
+type StandardJsonSchemaConverter = (
+  params: Parameters<z.ZodType["~standard"]["jsonSchema"]["input"]>[0],
+) => Record<string, unknown>;
+
+// The MCP SDK converts every registered tool's input and output schema to JSON
+// Schema inside registerTool. MCP serving is stateless, so a fresh server (all
+// ~90 tools) is built per request, and that conversion alone cost ~15 ms of CPU
+// per request — over the Workers Free plan's 10 ms limit on every call, which
+// surfaced as Error 1102 on any tool, even whoami, once a few heavier calls
+// used up the overage allowance. Schemas are immutable, so build each tool's
+// schemas once per isolate and memoize their JSON Schema conversion.
+const toolSchemaCache = new WeakMap<object, Map<boolean, ToolSchemas>>();
+const memoizedJsonSchemas = new WeakSet();
+
+function cachedToolSchemas(
+  tool: { config: { inputSchema: ToolSchema; outputSchema?: ToolSchema } },
+  omitResultId: boolean,
+): ToolSchemas {
+  let variants = toolSchemaCache.get(tool);
+  if (!variants) {
+    variants = new Map();
+    toolSchemaCache.set(tool, variants);
+  }
+  const cached = variants.get(omitResultId);
+  if (cached) return cached;
+
+  // Output objects must allow added fields, including nested objects. The
+  // tools/list contract test checks every registered tool for cached-client
+  // compatibility; input schemas keep their existing validation rules.
+  const schema = objectSchema(tool.config.outputSchema);
+  const outputSchema =
+    omitResultId && schema instanceof z.ZodObject
+      ? schema.omit({ resultId: true })
+      : schema;
+  const schemas = {
+    inputSchema: memoizeJsonSchema(objectSchema(tool.config.inputSchema)),
+    outputSchema: outputSchema && memoizeJsonSchema(outputSchema),
+  };
+  variants.set(omitResultId, schemas);
+  return schemas;
+}
+
+// Don't hand a memoized schema to the AI SDK's tool({ inputSchema }): it edits
+// the converted JSON Schema in place and would throw on the frozen copy. SAM
+// chat builds its own z.object per tool, so it never sees these instances.
+function memoizeJsonSchema(schema: z.ZodType) {
+  const jsonSchema = schema["~standard"].jsonSchema;
+  if (memoizedJsonSchemas.has(jsonSchema)) return schema;
+  memoizedJsonSchemas.add(jsonSchema);
+  Object.assign(jsonSchema, {
+    input: memoizeConverter(jsonSchema.input),
+    output: memoizeConverter(jsonSchema.output),
+  });
+  return schema;
+}
+
+function memoizeConverter(
+  convert: StandardJsonSchemaConverter,
+): StandardJsonSchemaConverter {
+  const results = new Map<string, Record<string, unknown>>();
+  return (params) => {
+    const key = JSON.stringify(params ?? null);
+    let result = results.get(key);
+    if (!result) {
+      // Frozen because the same object is now shared by every request: a
+      // caller that mutates it fails loudly instead of corrupting later ones.
+      result = deepFreeze(convert(params));
+      results.set(key, result);
+    }
+    return result;
+  };
+}
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+}
+
 function registerOpenSeoTool<Input extends ToolSchema>(
   server: McpServer,
   tool: OpenSeoToolDefinition<Input>,
   authProps: McpProps,
   supportsApps: boolean,
 ) {
-  // Output objects must allow added fields, including nested objects. The
-  // tools/list contract test checks every registered tool for cached-client
-  // compatibility; input schemas keep their existing validation rules.
-  const widgetSource = z.enum(WidgetTool).safeParse(tool.name);
-  const schema = objectSchema(tool.config.outputSchema);
-  const outputSchema =
-    !supportsApps && widgetSource.success && schema instanceof z.ZodObject
-      ? schema.omit({ resultId: true })
-      : schema;
+  // A Set lookup, not z.enum().safeParse: a failed parse builds a ZodError,
+  // and ~90 of them per request is measurable CPU.
+  const widgetSource = isWidgetTool(tool.name) ? tool.name : null;
+  const { inputSchema, outputSchema } = cachedToolSchemas(
+    tool,
+    !supportsApps && widgetSource !== null,
+  );
   const handler = instrumentMcpToolHandler(
     tool.name,
     outputSchema,
@@ -169,7 +255,7 @@ function registerOpenSeoTool<Input extends ToolSchema>(
     tool.name,
     {
       ...tool.config,
-      inputSchema: objectSchema(tool.config.inputSchema),
+      inputSchema,
       outputSchema,
     },
     async (args, context) => {
@@ -179,13 +265,8 @@ function registerOpenSeoTool<Input extends ToolSchema>(
         args as ToolArgs<Input>,
         toolContext,
       );
-      if (!supportsApps || !widgetSource.success) return result;
-      return rememberWidgetResult(
-        widgetSource.data,
-        args,
-        result,
-        toolContext.auth,
-      );
+      if (!supportsApps || widgetSource === null) return result;
+      return rememberWidgetResult(widgetSource, args, result, toolContext.auth);
     },
   );
 }
