@@ -165,6 +165,12 @@ type DataforseoRequestOptions = {
   /** The sandbox host validates requests like production at zero cost. */
   baseUrl?: string;
   signal?: AbortSignal;
+  /**
+   * Warn with only the request path and numeric status, never the provider's
+   * status_message. For account endpoints whose messages may carry account
+   * details.
+   */
+  redactProviderDetails?: boolean;
 };
 
 async function requestDataforseo<TTask extends DataforseoTaskLike>(
@@ -190,7 +196,7 @@ async function requestDataforseo<TTask extends DataforseoTaskLike>(
   if (text === "") return null;
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the task type is the caller's claim about the payload; billing metadata and item fields are validated downstream (envelope.ts + section Zod schemas)
   const parsed = JSON.parse(text) as DataforseoResponseLike<TTask>;
-  warnIfUpstreamResponseFailed(parsed, path);
+  warnIfUpstreamResponseFailed(parsed, path, options.redactProviderDetails);
   return parsed;
 }
 

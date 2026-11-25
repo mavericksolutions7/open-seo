@@ -211,13 +211,14 @@ export function failedResponseError<T extends DataforseoTaskLike>(
 export function warnIfUpstreamResponseFailed(
   response: DataforseoResponseLike<DataforseoTaskLike> | null,
   path: string,
+  redactProviderDetails = false,
 ): void {
   if (!isUpstreamFailureStatus(response?.status_code)) return;
   console.warn("dataforseo.upstream-response-failed", {
     event: "dataforseo.upstream-response-failed",
     path,
     status: response?.status_code,
-    message: response?.status_message,
+    ...(redactProviderDetails ? {} : { message: response?.status_message }),
   });
 }
 
@@ -242,6 +243,9 @@ type AssertOkOptions = {
   /** Task status that counts as success. Live endpoints return 20000; task_post
    *  entries return 20100 "Task Created". */
   okTaskStatusCode?: number;
+  /** Warn with only `classifyPath` and the numeric status, never the
+   *  provider's status_message or task path. See DataforseoRequestOptions. */
+  redactProviderDetails?: boolean;
 };
 
 /**
@@ -263,8 +267,13 @@ export function assertOk<T extends DataforseoTaskLike>(
       "DataForSEO returned an empty response",
     );
   }
-  const { classify, classifyPath, treatNoResultsAsEmpty, okTaskStatusCode } =
-    options;
+  const {
+    classify,
+    classifyPath,
+    treatNoResultsAsEmpty,
+    okTaskStatusCode,
+    redactProviderDetails,
+  } = options;
 
   if (response.status_code !== 20000) {
     const message = response.status_message || "DataForSEO request failed";
@@ -296,12 +305,21 @@ export function assertOk<T extends DataforseoTaskLike>(
     // Observability shows the object's `message` in place of the label, so the
     // label is repeated as `event`.
     if (isUpstreamFailure)
-      console.warn("dataforseo.upstream-task-failed", {
-        event: "dataforseo.upstream-task-failed",
-        path,
-        status: task.status_code,
-        message: task.status_message,
-      });
+      console.warn(
+        "dataforseo.upstream-task-failed",
+        redactProviderDetails
+          ? {
+              event: "dataforseo.upstream-task-failed",
+              path: classifyPath,
+              status: task.status_code,
+            }
+          : {
+              event: "dataforseo.upstream-task-failed",
+              path,
+              status: task.status_code,
+              message: task.status_message,
+            },
+      );
     const code: ErrorCode = isUpstreamFailure
       ? "UPSTREAM_UNAVAILABLE"
       : "INTERNAL_ERROR";
