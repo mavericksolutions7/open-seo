@@ -4,6 +4,8 @@ import {
   type DataforseoTaskLike,
 } from "@/server/lib/dataforseo/envelope";
 
+const USER_DATA_PATH = "/v3/appendix/user_data";
+
 /**
  * Account snapshot from the free GET /v3/appendix/user_data. Every field is
  * optional on the wire; `money.statistics.day` / `.minute` group spend by
@@ -38,13 +40,18 @@ interface DataforseoUserData {
  * business_data, …) for the rolling day / minute window.
  */
 export async function fetchUserData(): Promise<DataforseoUserData | undefined> {
+  // Account endpoint: failure warnings log only this path and the numeric
+  // status, never provider messages or provider-supplied paths.
   const response = await dataforseoGet<
     DataforseoTaskLike & { result?: DataforseoUserData[] }
-  >("/v3/appendix/user_data");
+  >(USER_DATA_PATH, { redactProviderDetails: true });
 
   // Validates top-level + task status; the call is free so there is no billing
   // envelope to build.
-  const task = assertOk(response);
+  const task = assertOk(response, {
+    classifyPath: USER_DATA_PATH,
+    redactProviderDetails: true,
+  });
 
   return task.result?.[0];
 }

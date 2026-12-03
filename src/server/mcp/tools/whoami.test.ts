@@ -12,6 +12,11 @@ const mocks = vi.hoisted(() => ({
   kvGet: vi.fn(),
   kvPut: vi.fn(),
   isHosted: vi.fn(),
+  fetchUserData: vi.fn(),
+}));
+
+vi.mock("@/server/lib/dataforseo/appendix", () => ({
+  fetchUserData: mocks.fetchUserData,
 }));
 
 vi.mock("cloudflare:workers", () => ({
@@ -133,16 +138,64 @@ describe("whoami", () => {
     expect(mocks.check).not.toHaveBeenCalled();
   });
 
-  it("avoids Autumn in self-hosted mode", async () => {
-    mocks.isHosted.mockResolvedValue(false);
+  it("does not read the DataForSEO balance in hosted mode", async () => {
+    await whoamiTool.handler({}, context);
 
-    const result = await whoamiTool.handler({}, context);
+    expect(mocks.fetchUserData).not.toHaveBeenCalled();
+  });
 
-    expect(result.structuredContent).toMatchObject({
-      mode: "self-hosted",
-      creditsRemaining: null,
+  describe("self-hosted", () => {
+    beforeEach(() => {
+      mocks.isHosted.mockResolvedValue(false);
+      mocks.fetchUserData.mockResolvedValue({
+        login: "dfs-login-secret",
+        money: { total: 100, balance: 46.52 },
+      });
     });
-    expect(mocks.getOrCreate).not.toHaveBeenCalled();
-    expect(mocks.check).not.toHaveBeenCalled();
+
+    it("reports the DataForSEO USD balance without Autumn or account fields", async () => {
+      const result = await whoamiTool.handler({}, context);
+
+      expect(result.structuredContent).toEqual({
+        userEmail: context.auth.userEmail,
+        scopes: context.auth.scopes,
+        mode: "self-hosted",
+        creditsRemaining: 46.52,
+        dataforseoBalanceUsd: 46.52,
+      });
+      expect(result._meta).toBeUndefined();
+      expect(textContent(result)).toContain("DataForSEO balance: $46.52 USD");
+      expect(JSON.stringify(result)).not.toContain("dfs-login-secret");
+      expect(mocks.getOrCreate).not.toHaveBeenCalled();
+      expect(mocks.check).not.toHaveBeenCalled();
+    });
+
+    it("reports unknown when the balance lookup fails", async () => {
+      mocks.fetchUserData.mockRejectedValue(new Error("DataForSEO down"));
+
+      const result = await whoamiTool.handler({}, context);
+
+      expect(result.structuredContent.creditsRemaining).toBeNull();
+      expect(textContent(result)).toContain("DataForSEO balance: unknown");
+    });
+
+    it.each([
+      { name: "an empty result", userData: undefined },
+      { name: "a missing balance", userData: { money: {} } },
+      { name: "a null balance", userData: { money: { balance: null } } },
+      { name: "a NaN balance", userData: { money: { balance: NaN } } },
+      { name: "a negative balance", userData: { money: { balance: -1 } } },
+    ])("reports unknown for $name", async ({ userData }) => {
+      mocks.fetchUserData.mockResolvedValue(userData);
+
+      const result = await whoamiTool.handler({}, context);
+
+      expect(result.structuredContent).toMatchObject({
+        mode: "self-hosted",
+        creditsRemaining: null,
+        dataforseoBalanceUsd: null,
+      });
+      expect(textContent(result)).toContain("DataForSEO balance: unknown");
+    });
   });
 });
